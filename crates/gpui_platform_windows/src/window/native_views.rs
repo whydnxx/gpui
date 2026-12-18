@@ -24,7 +24,12 @@ use windows::Win32::{
 };
 
 use super::WindowsWindowInner;
-use crate::{WM_GPUI_HIT_TEST_NATIVE_VIEW, get_window_long, logical_point, set_window_long};
+use crate::messages::WM_GPUI_HIT_TEST_NATIVE_VIEW;
+use crate::util::{get_window_long, logical_point, set_window_long};
+
+/// The window's timer that runs [`NativeViews::sync_mouse`].
+pub(super) const MOUSE_TIMER_ID: usize = 2;
+const MOUSE_TIMER_INTERVAL_MS: u32 = 16;
 
 type HitTestCallback = Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>;
 
@@ -196,7 +201,7 @@ impl NativeViews {
     ///
     /// Such a window answers hit tests itself, so the view is disabled while
     /// the cursor is there, which sends the mouse input to `window` instead.
-    /// Called for each frame, so the mouse is routed one frame late at most.
+    /// Called on a timer, as the mouse doesn't reach `window` in the meantime.
     pub(crate) fn sync_mouse(&self, window: HWND, scale_factor: f32) {
         if self.views.borrow().is_empty() {
             return;
@@ -342,6 +347,10 @@ impl Drop for Attachment {
             if native_views.focused.get() == Some(self.id) {
                 native_views.set_focused(window.hwnd, None);
             }
+            if native_views.views.borrow().is_empty() {
+                // SAFETY: The window is live while its state can be reached.
+                _ = unsafe { KillTimer(Some(window.hwnd), MOUSE_TIMER_ID) };
+            }
             if native_views.disabled.get() == Some(self.hwnd) {
                 native_views.disabled.set(None);
                 // SAFETY: Enabling fails harmlessly if the window has been destroyed.
@@ -403,6 +412,12 @@ pub(super) unsafe fn attach(
         SetWindowSubclass(view, Some(native_view_procedure), SUBCLASS_ID, 0)
             .ok()
             .log_err()?;
+        SetTimer(
+            Some(window.hwnd),
+            MOUSE_TIMER_ID,
+            MOUSE_TIMER_INTERVAL_MS,
+            None,
+        );
     }
     window
         .state
